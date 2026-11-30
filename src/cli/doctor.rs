@@ -1,7 +1,7 @@
 //! `ah-git doctor`: report what would be enforced in the current directory.
 
 use crate::config::{self, Cfg};
-use crate::{hooks, realgit, trust};
+use crate::{global, hooks, realgit, trust};
 use std::path::PathBuf;
 
 fn path_shim_first() -> Option<PathBuf> {
@@ -112,15 +112,15 @@ pub fn doctor() -> i32 {
         Ok(None) => println!("config:        none found (pure passthrough)"),
         Ok(Some(cfg)) => {
             println!(
-                "config:        ok, allow_no_verify = {}",
-                cfg.allow_no_verify
+                "config:        ok, allow_no_verify = {}, allow_skip = {}",
+                cfg.allow_no_verify, cfg.allow_skip
             );
             println!("hook folders:");
             describe_root(&cfg);
             if let Some(ctx) = &ctx {
                 let orig = hooks::original_hooks_dir(&real, &[], ctx);
                 println!("original hooks dir: {}", orig.display());
-                let names = hooks::original_hook_names(&orig);
+                let names = hooks::chained_names(&orig);
                 if names.is_empty() {
                     println!("  chained original hooks: none");
                 }
@@ -134,6 +134,7 @@ pub fn doctor() -> i32 {
             }
         }
     }
+    global_mode_report(&real, ctx.as_ref());
     match path_shim_first() {
         Some(p) => println!("git shim:      yes, {} is first in PATH", p.display()),
         None => {
@@ -141,4 +142,113 @@ pub fn doctor() -> i32 {
         }
     }
     rc
+}
+
+/// Machine-wide mode: on or off, the configured path, a repo-local override, the saved previous value.
+fn global_mode_report(real: &std::path::Path, ctx: Option<&realgit::RepoCtx>) {
+    let ours = global::hooks_dir();
+    let value = realgit::query(
+        real,
+        &[],
+        &[
+            "config",
+            "--global",
+            "--type=path",
+            "--get",
+            "core.hooksPath",
+        ],
+    )
+    .filter(|v| !v.is_empty());
+    let on = match (&value, &ours) {
+        (Some(v), Some(o)) => {
+            std::path::Path::new(v) == o
+                || std::fs::canonicalize(v)
+                    .ok()
+                    .is_some_and(|c| Some(c) == std::fs::canonicalize(o).ok())
+        }
+        _ => false,
+    };
+    match (&value, on) {
+        (_, true) => {
+            let stale = ours
+                .as_ref()
+                .map(|o| global::stale_dispatchers(o))
+                .unwrap_or_default();
+            println!(
+                "global mode:   on ({}), {} hooks{}",
+                value.as_deref().unwrap_or(""),
+                if global::all_hooks() {
+                    "all"
+                } else {
+                    "default set (no reference-transaction, post-index-change, fsmonitor-watchman, p4-*, sendemail-validate)"
+                },
+                if stale.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "\n  STALE dispatchers ({}): symlink target missing or not this binary; run `ah-git install-global`",
+                        stale.join(", ")
+                    )
+                }
+            );
+        }
+        (Some(v), false) => {
+            println!("global mode:   off (global core.hooksPath is {v}, not ah-git's)")
+        }
+        (None, false) => println!("global mode:   off (run `ah-git install-global` to enable)"),
+    }
+    if let Some(p) = global::previous_dir() {
+        println!(
+            "  previous global core.hooksPath (saved, chained): {}",
+            p.display()
+        );
+    }
+    if let (Some(c), true, Some(o)) = (ctx, on, &ours) {
+        // names this repo needs but the installed global dir does not cover
+        let have = global::installed_names(o);
+        let mut need: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut orig_dirs = vec![c.common_dir.join("hooks")];
+        orig_dirs.extend(global::previous_dir());
+        for d in &orig_dirs {
+            need.extend(hooks::original_hook_names(d));
+        }
+        if let Ok(Some(cfg)) = config::load(c.root.as_deref(), true) {
+            for f in config::folder_names(&cfg) {
+                if let Some(ev) = config::native_event_for_folder(&f) {
+                    if config::folder_nonempty_in(&cfg, &f) {
+                        need.insert(ev.to_string());
+                    }
+                }
+            }
+        }
+        let missing: Vec<&String> = need
+            .iter()
+            .filter(|n| config::CLIENT_HOOKS.contains(&n.as_str()) && !have.contains(n))
+            .collect();
+        if !missing.is_empty() {
+            println!(
+                "  WARNING: global mode does not cover {}: they never reach ah-git through plain git here; run `ah-git install-global --all-hooks`",
+                missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+            );
+        }
+    }
+    if ctx.is_some() {
+        if let Some(local) =
+            realgit::query(real, &[], &["config", "--local", "--get", "core.hooksPath"])
+                .filter(|v| !v.is_empty())
+        {
+            println!(
+                "  this repo's core.hooksPath is {local}: {}",
+                if on {
+                    "it OVERRIDES global mode, plain git here never reaches ah-git"
+                } else {
+                    "plain git here uses it"
+                }
+            );
+        } else if on {
+            println!(
+                "  this repo has no local core.hooksPath: global mode applies to plain git here"
+            );
+        }
+    }
 }

@@ -27,7 +27,7 @@ fn is_exec_file(p: &Path) -> bool {
 
 /// Does `p` (following symlinks) refer to the running binary? Compares device and inode, so no
 /// canonicalisation of every candidate is needed.
-fn is_self(p: &Path) -> bool {
+pub fn is_self(p: &Path) -> bool {
     let (Some(me), Ok(m)) = (self_exe(), std::fs::metadata(p)) else {
         return false;
     };
@@ -251,6 +251,29 @@ pub fn locate(opts: &[OsString]) -> Walk {
             None => return Walk::NoRepoHooks,
         }
     }
+}
+
+/// Repository context for a hook process without spawning git: hooks run with the work tree root
+/// as cwd, so a `.git` directory there is the repo. Only used when no `GIT_DIR`-style variable
+/// could say otherwise; a linked worktree or submodule (`.git` is a file) needs the `rev-parse` path.
+pub fn quick_ctx() -> Option<RepoCtx> {
+    for v in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] {
+        if std::env::var_os(v).is_some() {
+            return None;
+        }
+    }
+    let cwd = std::env::current_dir().ok()?;
+    let gd = cwd.join(".git");
+    if !gd.is_dir() || gd.join("commondir").is_file() {
+        return None;
+    }
+    Some(RepoCtx {
+        hooks_path: gd.join("hooks"),
+        git_dir: gd.clone(),
+        common_dir: gd,
+        bare: false,
+        root: Some(cwd),
+    })
 }
 
 #[cfg(test)]

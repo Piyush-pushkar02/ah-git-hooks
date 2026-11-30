@@ -22,7 +22,9 @@ git commit -a -m "feat: x"            # the hook runs; --no-verify is refused
 ah-git doctor                         # what is enforced here
 ```
 
-Without the shim, run `ah-git git commit ...`.
+Without the shim, run `ah-git git commit ...`. To cover plain `git` too (IDEs, other tools), `ah-git install-global`
+points git's global `core.hooksPath` at ah-git (undo with `ah-git uninstall-global`). When a hook really must be bypassed,
+`git --ah-skip="reason" commit ...` does so on the record (`ah-git skips` lists them); `--no-verify` stays refused.
 
 ## Install
 
@@ -47,7 +49,7 @@ first in `PATH`. `ah-git uninstall-shim` removes it. Nothing else is installed o
 
 On macOS the wrapper execs the toolchain git directly instead of the `/usr/bin/git` xcrun stub (faster; git then does not get the `SDKROOT`/`CPATH`/`LIBRARY_PATH`/`MANPATH` variables the stub sets). Set `AH_GIT_REAL_GIT=/usr/bin/git` to force the stub.
 
-Anyone calling `/usr/bin/git` directly, a GUI or libgit2 client, or editing or deleting `.ah-git/` still
+Anyone calling `/usr/bin/git` directly (unless machine-wide mode is on, which still does not stop `--no-verify`, `-c core.hooksPath=...` or a repo's own `core.hooksPath`), a GUI or libgit2 client, or editing or deleting `.ah-git/` still
 bypasses it. Server-side required checks remain the real backstop. A trusted hook that runs other scripts
 in the repo is not covered by the trust fingerprint. See [docs/how-it-works.md](docs/how-it-works.md#limits).
 

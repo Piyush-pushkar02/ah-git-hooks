@@ -6,8 +6,10 @@
 mod args;
 mod cli;
 mod config;
+mod global;
 mod hooks;
 mod realgit;
+mod skip;
 mod trust;
 mod wrapper;
 
@@ -24,11 +26,15 @@ fn main() {
     if base == "git" {
         wrapper::run(argv[1..].to_vec());
     }
+    // A dispatcher symlink: argv[0] is the hook name git runs (`pre-commit`, ...).
+    if config::is_native(&base) {
+        std::process::exit(hooks::hook_entry(&base, &argv[1..]));
+    }
     let first = argv.get(1).map(|s| s.to_string_lossy().into_owned());
     let rest = || argv[2..].to_vec();
     let code = match first.as_deref() {
         Some("hook") => match argv.get(2) {
-            Some(name) => hooks::hook_main(&name.to_string_lossy(), &argv[3..]),
+            Some(name) => hooks::hook_entry(&name.to_string_lossy(), &argv[3..]),
             None => {
                 eprint!("{}", cli::USAGE);
                 2
@@ -38,6 +44,9 @@ fn main() {
         Some("init") => cli::init(),
         Some("trust") => cli::trust_cmd(&rest()),
         Some("untrust") => cli::untrust_cmd(),
+        Some("install-global") => cli::install_global(&rest()),
+        Some("uninstall-global") => cli::uninstall_global(),
+        Some("skips") => skip::skips_cmd(&rest()),
         Some("doctor") => cli::doctor(),
         Some("install-shim") => cli::install_shim(&rest()),
         Some("uninstall-shim") => cli::uninstall_shim(&rest()),

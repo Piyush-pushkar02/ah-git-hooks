@@ -11,6 +11,21 @@ pub struct Parsed {
     /// Global options (in order) that decide *which repository / config* git sees:
     /// `-C`, `-c`, `--git-dir`, `--work-tree`, `--config-env`. Used for internal queries.
     pub query_opts: Vec<OsString>,
+    /// `--ah-skip` seen before the subcommand (wrapper-only option; stripped before git sees it).
+    pub skip_present: bool,
+    /// Its reason (`None` when the value is missing).
+    pub skip_reason: Option<String>,
+    /// Argument index ranges `[start, end)` that make up the `--ah-skip` option(s).
+    pub skip_ranges: Vec<(usize, usize)>,
+}
+
+/// Remove the given index ranges from `args`.
+pub fn strip_ranges(args: &[OsString], ranges: &[(usize, usize)]) -> Vec<OsString> {
+    args.iter()
+        .enumerate()
+        .filter(|(i, _)| !ranges.iter().any(|(s, e)| i >= s && i < e))
+        .map(|(_, a)| a.clone())
+        .collect()
 }
 
 pub fn lossy(s: &OsStr) -> String {
@@ -39,6 +54,22 @@ pub fn parse_global(args: &[OsString]) -> Parsed {
         if !a.starts_with('-') || a == "-" {
             p.sub_idx = Some(i);
             return p;
+        }
+        if a == "--ah-skip" {
+            p.skip_present = true;
+            // Only `--ah-skip=<reason>` is accepted; the bare form is an error, and it must not
+            // swallow the following argument.
+            p.skip_reason = None;
+            p.skip_ranges.push((i, i + 1));
+            i += 1;
+            continue;
+        }
+        if let Some(r) = a.strip_prefix("--ah-skip=") {
+            p.skip_present = true;
+            p.skip_reason = Some(r.to_string());
+            p.skip_ranges.push((i, i + 1));
+            i += 1;
+            continue;
         }
         if GLOBAL_WITH_VALUE.contains(&a.as_str()) {
             if QUERY_OPTS.contains(&a.as_str()) {
@@ -340,6 +371,28 @@ mod tests {
             p.query_opts,
             os(&["--work-tree", "w", "--config-env", "a=B"])
         );
+    }
+
+    #[test]
+    fn ah_skip_is_a_wrapper_option() {
+        let args = os(&["--ah-skip=hotfix, ci red", "-C", "/x", "commit", "-m", "x"]);
+        let p = parse_global(&args);
+        assert!(p.skip_present);
+        assert_eq!(p.skip_reason.as_deref(), Some("hotfix, ci red"));
+        assert_eq!(p.sub_idx, Some(3));
+        assert_eq!(
+            strip_ranges(&args, &p.skip_ranges),
+            os(&["-C", "/x", "commit", "-m", "x"])
+        );
+        // the bare form has no reason and does not swallow the next argument
+        let args = os(&["--ah-skip", "commit"]);
+        let p = parse_global(&args);
+        assert!(p.skip_present && p.skip_reason.is_none());
+        assert_eq!(p.sub_idx, Some(1));
+        let p = parse_global(&os(&["--ah-skip"]));
+        assert!(p.skip_present && p.skip_reason.is_none());
+        // after the subcommand it is an ordinary argument
+        assert!(!parse_global(&os(&["commit", "--ah-skip=x"])).skip_present);
     }
 
     #[test]

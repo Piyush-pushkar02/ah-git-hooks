@@ -42,7 +42,7 @@ impl T {
     }
     pub fn envs(&self, c: &mut Command) {
         let r = self.root();
-        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+        c.env("GIT_CONFIG_GLOBAL", r.join("gitconfig-global"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@e")
@@ -68,6 +68,33 @@ impl T {
         let o = c.args(args).current_dir(cwd).output().unwrap();
         assert!(o.status.success(), "real git {args:?}: {}", s(&o));
         o
+    }
+    /// Run the real git directly (no wrapper), without asserting success.
+    pub fn raw(&self, cwd: &Path, args: &[&str]) -> Output {
+        let mut c = Command::new(REAL);
+        self.envs(&mut c);
+        c.args(args).current_dir(cwd).output().unwrap()
+    }
+    /// Like [`T::raw`] with extra environment variables.
+    pub fn raw_env(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut c = Command::new(REAL);
+        self.envs(&mut c);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c.args(args).current_dir(cwd).output().unwrap()
+    }
+    /// ah-git's own CLI (`ah-git <args>`) in the repo.
+    pub fn ah(&self, args: &[&str]) -> Output {
+        self.ah_in(&self.repo, args, &[])
+    }
+    pub fn ah_in(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut c = Command::new(BIN);
+        self.envs(&mut c);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c.args(args).current_dir(cwd).output().unwrap()
     }
     /// `ah-git git <args>`
     pub fn gg(&self, args: &[&str]) -> Output {

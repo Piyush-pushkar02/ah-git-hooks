@@ -4,6 +4,7 @@ use crate::args::{self, lossy};
 use crate::config::{self, Cfg};
 use crate::hooks::{self, RunCtx};
 use crate::realgit;
+use crate::skip;
 use crate::trust;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -42,7 +43,28 @@ fn exec_git(real: &Path, args: &[OsString], env: &[(&str, OsString)]) -> ! {
 
 pub fn run(args: Vec<OsString>) -> ! {
     let real = realgit::find();
-    let parsed = args::parse_global(&args);
+    let mut args = args;
+    let mut parsed = args::parse_global(&args);
+    // `--ah-skip=<reason>` is ours, never git's: validate it and strip it before anything else.
+    let mut skip_reason: Option<String> = None;
+    if parsed.skip_present {
+        let reason = parsed
+            .skip_reason
+            .clone()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if reason.chars().count() < 3 {
+            eprintln!(
+                "ah-git: --ah-skip needs a reason of at least 3 characters, given as --ah-skip=<reason> (the two-argument form is not accepted)\n\
+                 usage: git --ah-skip=\"why the hooks are skipped\" <command> [args]"
+            );
+            std::process::exit(2);
+        }
+        args = args::strip_ranges(&args, &parsed.skip_ranges);
+        parsed = args::parse_global(&args);
+        skip_reason = Some(reason);
+    }
     let Some(sub_idx) = parsed.sub_idx else {
         exec_git(&real, &args, &[])
     };
@@ -111,6 +133,21 @@ pub fn run(args: Vec<OsString>) -> ! {
         exec_git(&real, &args, &[]);
     }
 
+    // An explicit, logged skip replaces the trust gate and all ah-git hooks for this one command.
+    if let Some(reason) = &skip_reason {
+        skipped(
+            &real,
+            &args,
+            &parsed,
+            sub_idx,
+            &ctx,
+            &root,
+            cfg.as_ref(),
+            &resolved,
+            reason,
+        );
+    }
+
     // 0. trust gate: an untrusted .ah-git/ is never executed
     if tstatus != trust::Status::Trusted {
         if guarded(&repo_dir, &eff) {
@@ -127,7 +164,8 @@ pub fn run(args: Vec<OsString>) -> ! {
         if let Some(flag) = args::skip_flag(&eff, &resolved.args) {
             eprintln!(
                 "ah-git: refusing '{flag}' for 'git {eff}': skipping hooks is disabled here.\n\
-                 ah-git: set `allow_no_verify = true` under [settings] in {} to permit it.",
+                 ah-git: set `allow_no_verify = true` under [settings] in {} to permit it,\n\
+                 ah-git: or skip hooks deliberately and on the record: git --ah-skip=\"<reason>\" {eff} ...",
                 cfg.settings_path.display()
             );
             std::process::exit(1);
@@ -183,7 +221,7 @@ pub fn run(args: Vec<OsString>) -> ! {
             std::process::exit(1)
         }
     };
-    names.extend(hooks::original_hook_names(&orig));
+    names.extend(hooks::chained_names(&orig));
     let dir = hooks::dispatch_dir(&ctx.common_dir);
     if let Err(e) = hooks::ensure_dispatchers(&dir, &names, &exe) {
         eprintln!(
@@ -296,4 +334,98 @@ fn guarded(repo_dir: &Path, eff: &str) -> bool {
     config::folder_names_in(repo_dir).iter().any(|f| {
         config::native_event_for_folder(f).is_some() && config::folder_nonempty(&repo_dir.join(f))
     })
+}
+
+/// `git --ah-skip=<reason> <command>`: run git with a one-shot skip token. Does not return.
+#[allow(clippy::too_many_arguments)]
+fn skipped(
+    real: &Path,
+    args: &[OsString],
+    parsed: &args::Parsed,
+    sub_idx: usize,
+    ctx: &realgit::RepoCtx,
+    root: &Path,
+    cfg: Option<&Cfg>,
+    resolved: &args::Resolved,
+    reason: &str,
+) -> ! {
+    let eff = &resolved.sub;
+    if let Some(c) = cfg {
+        if !c.allow_skip {
+            let file = c
+                .skip_disabled_by
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            eprintln!("ah-git: --ah-skip is disabled (allow_skip = false in {file})");
+            std::process::exit(1);
+        }
+    }
+    // --no-verify stays refused, with a pointer to the logged alternative.
+    let allow_nv = cfg.map(|c| c.allow_no_verify).unwrap_or(false);
+    if !allow_nv && !resolved.shell_alias {
+        if let Some(flag) = args::skip_flag(eff, &resolved.args) {
+            eprintln!(
+                "ah-git: refusing '{flag}' for 'git {eff}': skipping hooks silently is disabled here.\n\
+                 ah-git: to skip them deliberately and on the record use: git --ah-skip=\"<reason>\" {eff} ..."
+            );
+            std::process::exit(1);
+        }
+    }
+    let user_args: Vec<String> = args[sub_idx..].iter().map(|a| lossy(a)).collect();
+    let log = match skip::log_skip(root, &user_args, reason) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("ah-git: cannot log the skip, refusing: {e}");
+            std::process::exit(1);
+        }
+    };
+    let token = match skip::new_token(&ctx.common_dir) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("ah-git: cannot create a skip token, refusing: {e}");
+            std::process::exit(1);
+        }
+    };
+    eprintln!(
+        "ah-git: hooks skipped for 'git {}' (reason: {reason}); logged to {}",
+        lossy(&args[sub_idx]),
+        log.display()
+    );
+    // Same hooksPath injection as ever, so hooks from the repo's original .git/hooks still run
+    // (through the dispatcher, which honours the token); nothing else of ah-git's does.
+    let orig = hooks::original_hooks_dir(real, &parsed.query_opts, ctx);
+    let names = hooks::chained_names(&orig);
+    let dir = hooks::dispatch_dir(&ctx.common_dir);
+    let Some(exe) = realgit::self_exe() else {
+        skip::remove_token(&token);
+        eprintln!("ah-git: cannot determine own path");
+        std::process::exit(1)
+    };
+    if let Err(e) = hooks::ensure_dispatchers(&dir, &names, &exe) {
+        skip::remove_token(&token);
+        eprintln!(
+            "ah-git: cannot write dispatcher hooks in {}: {e}",
+            dir.display()
+        );
+        std::process::exit(1);
+    }
+    let mut new_args: Vec<OsString> = args[..sub_idx].to_vec();
+    new_args.push("-c".into());
+    new_args.push(format!("core.hooksPath={}", dir.display()).into());
+    new_args.extend(args[sub_idx..].iter().cloned());
+    let status = Command::new(real)
+        .args(&new_args)
+        .env(skip::TOKEN_ENV, &token)
+        .env("AH_GIT_ORIG_HOOKS", &orig)
+        .env("AH_GIT_REAL_GIT", real)
+        .status();
+    skip::remove_token(&token);
+    match status {
+        Ok(s) => std::process::exit(hooks::status_code(s)),
+        Err(e) => {
+            eprintln!("ah-git: cannot run {}: {e}", real.display());
+            std::process::exit(127)
+        }
+    }
 }

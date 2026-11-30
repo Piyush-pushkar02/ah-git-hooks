@@ -55,6 +55,14 @@ user's `core.hooksPath` pointed), it still runs, after the folder hooks of that 
   - `AH_GIT_ARGS`: the user's original args after the subcommand, shell-quoted (set for native-event hooks, i.e. everything git itself runs).
   - `AH_GIT_DEPTH`: set for wrapper-level hooks only. While it is set, wrapper-level folders are skipped, so a hook that runs `git status` through the shim does not recurse. Native hooks, `--no-verify` refusal and hooksPath injection are unaffected.
 
+## Skipping on purpose
+
+`--no-verify` is refused, but there is one deliberate, logged way to skip: `git --ah-skip="hotfix, CI is red" commit ...`.
+For that invocation `.ah-git/` and global-root hooks do not run and an untrusted repo does not block, while the
+repo's original `.git/hooks` still do. The reason is mandatory (at least 3 characters), the option is stripped before
+git sees it, and each use is logged to `skip.log` and listed by `ah-git skips`. See
+[how-it-works](how-it-works.md#skipping-on-purpose---ah-skip) for the token mechanism.
+
 ## `git` inside hooks
 
 Hooks are trusted code, so they should not pay the wrapper's cost (or recurse into it) for every `git`
@@ -78,9 +86,10 @@ so it is always trusted, and its hooks run before a repo's. If it exists, `ah-gi
 ```toml
 [settings]
 allow_no_verify = false   # default; true permits --no-verify and `commit -n`
+allow_skip = true         # default; false refuses `git --ah-skip=<reason> ...`
 ```
 
-Unknown keys are errors and a malformed file fails closed. If both files set `allow_no_verify`, the global one wins, so a repo cannot loosen your own policy.
+Unknown keys are errors and a malformed file fails closed. If both files set `allow_no_verify`, the global one wins, so a repo cannot loosen your own policy. `allow_skip` is off as soon as either file says `false` (the refusal names the file). An untrusted repo's settings are not read.
 
 ## Skipping hooks
 

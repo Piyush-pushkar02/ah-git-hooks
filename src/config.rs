@@ -71,8 +71,19 @@ pub struct Cfg {
     /// Global root (if it exists) first, then the repo root (if it exists).
     pub roots: Vec<Root>,
     pub allow_no_verify: bool,
+    /// `--ah-skip` is allowed unless a settings file says `allow_skip = false`.
+    pub allow_skip: bool,
+    /// The settings file that disabled `--ah-skip`, if any (for the refusal message).
+    pub skip_disabled_by: Option<PathBuf>,
     /// File named in refusal messages.
     pub settings_path: PathBuf,
+}
+
+/// Parsed `[settings]` of one file.
+#[derive(Default, Clone, Copy)]
+struct Settings {
+    allow_no_verify: Option<bool>,
+    allow_skip: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -85,6 +96,7 @@ struct RawFile {
 #[serde(deny_unknown_fields)]
 struct RawSettings {
     allow_no_verify: Option<bool>,
+    allow_skip: Option<bool>,
 }
 
 pub fn global_root() -> Option<PathBuf> {
@@ -98,24 +110,27 @@ pub fn repo_root_dir(root: &Path) -> PathBuf {
     root.join(".ah-git")
 }
 
-fn read_settings(dir: &Path) -> Result<Option<bool>, String> {
+fn read_settings(dir: &Path) -> Result<Settings, String> {
     let p = dir.join("config.toml");
     if !p.is_file() {
-        return Ok(None);
+        return Ok(Settings::default());
     }
     let text =
         std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
     let raw: RawFile =
         toml::from_str(&text).map_err(|e| format!("invalid config {}: {e}", p.display()))?;
-    Ok(raw.settings.allow_no_verify)
+    Ok(Settings {
+        allow_no_verify: raw.settings.allow_no_verify,
+        allow_skip: raw.settings.allow_skip,
+    })
 }
 
 /// `Ok(None)` means "no ah-git here": pure passthrough.
 /// `include_repo` is false when the repo's `.ah-git/` is not trusted: it is then not even read.
 pub fn load(worktree: Option<&Path>, include_repo: bool) -> Result<Option<Cfg>, String> {
     let mut roots = Vec::new();
-    let mut allow_global = None;
-    let mut allow_repo = None;
+    let mut allow_global = Settings::default();
+    let mut allow_repo = Settings::default();
     let mut settings_path = None;
     if let Some(g) = global_root().filter(|g| g.is_dir()) {
         allow_global = read_settings(&g)?;
@@ -140,10 +155,24 @@ pub fn load(worktree: Option<&Path>, include_repo: bool) -> Result<Option<Cfg>, 
         return Ok(None);
     };
     // The user-level setting wins over the repo-level one, so a repo cannot loosen it.
-    let allow_no_verify = allow_global.or(allow_repo).unwrap_or(false);
+    let allow_no_verify = allow_global
+        .allow_no_verify
+        .or(allow_repo.allow_no_verify)
+        .unwrap_or(false);
+    // `allow_skip` is on unless either file turns it off: a repo cannot re-enable what the
+    // user's global config disabled, and a repo can still opt itself out.
+    let skip_disabled_by = if allow_global.allow_skip == Some(false) {
+        global_root().map(|g| g.join("config.toml"))
+    } else if allow_repo.allow_skip == Some(false) {
+        worktree.map(|w| repo_root_dir(w).join("config.toml"))
+    } else {
+        None
+    };
     Ok(Some(Cfg {
         roots,
         allow_no_verify,
+        allow_skip: skip_disabled_by.is_none(),
+        skip_disabled_by,
         settings_path,
     }))
 }
@@ -337,4 +366,50 @@ pub fn repo_relevant(repo_dir: &Path, sub: &str) -> bool {
         || folder_names_in(repo_dir)
             .iter()
             .any(|f| native_event_for_folder(f).is_some() && folder_nonempty(&repo_dir.join(f)))
+}
+
+/// Client-side hook names (githooks(5)) that the machine-wide dispatcher directory covers.
+pub const CLIENT_HOOKS: &[&str] = &[
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "post-index-change",
+    "reference-transaction",
+];
+
+/// Events whose failure aborts the git operation: an untrusted repo blocks them. The others only
+/// get a warning.
+pub const BLOCKING_EVENTS: &[&str] = &[
+    "pre-commit",
+    "commit-msg",
+    "pre-push",
+    "pre-merge-commit",
+    "pre-rebase",
+    "pre-applypatch",
+    "applypatch-msg",
+    "prepare-commit-msg",
+];
+
+/// Does `folder` hold anything in any root of `cfg`?
+pub fn folder_nonempty_in(cfg: &Cfg, folder: &str) -> bool {
+    cfg.roots
+        .iter()
+        .any(|r| folder_nonempty(&r.path.join(folder)))
 }

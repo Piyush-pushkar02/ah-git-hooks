@@ -33,7 +33,15 @@ When `.ah-git/` is new or changed:
   `ah-git: hooks in <root>/.ah-git are not trusted (new|changed). Review them and run: ah-git trust`. Git is not run.
 - Everything else (`status`, `log`, `diff`, `fetch`, `clone`, ...) passes straight through. Hooks in your global root still apply.
 
-There is no environment variable that skips the gate or the enforcement.
+There is no environment variable that skips the gate or the enforcement. The one deliberate way past it is
+`git --ah-skip="reason" <command>`: it bypasses the gate for that single command, but only through a one-shot,
+repo-bound token the wrapper creates itself and logs (`ah-git skips`), and it can be disabled with
+`allow_skip = false` in the global or repo settings.
+
+In machine-wide mode (`ah-git install-global`) plain git reaches `ah-git hook` directly. An untrusted `.ah-git/`
+blocks the blocking events (`pre-commit`, `commit-msg`, `pre-push`, `pre-merge-commit`, `pre-rebase`,
+`pre-applypatch`, `applypatch-msg`, `prepare-commit-msg`) with the same "not trusted" message and prints a
+single warning line for the others, which then proceed without the repo's hooks.
 
 ## Commands
 
