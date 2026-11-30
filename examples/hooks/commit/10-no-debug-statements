@@ -1,0 +1,18 @@
+#!/bin/sh
+# Block commits that add leftover debugging statements.
+#
+# Runs at git's pre-commit point, so `git diff --cached` is exactly what will be committed,
+# even for `git commit -a` or `git commit <path>`.
+# Exit non-zero to block the commit.
+
+pattern='(console\.log\(|\bdebugger\b|binding\.pry|pdb\.set_trace\(|\bdbg!\(|var_dump\()'
+
+# Only look at lines being added (not the "+++ file" headers).
+hits=$(git diff --cached -U0 --diff-filter=AM | grep -E '^\+[^+]' | grep -E "$pattern")
+
+if [ -n "$hits" ]; then
+  echo "debug statements found in staged changes:" >&2
+  echo "$hits" | sed 's/^+/  /' >&2
+  exit 1
+fi
+exit 0

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Require Conventional Commit subjects: type(scope)!: description
+#
+# Runs at git's commit-msg point. $1 is the path of the file holding the commit message.
+# Exit non-zero to reject the commit.
+
+msg_file=$1
+subject=$(grep -v '^#' "$msg_file" | sed -n '1p')
+
+# let merges, reverts and fixup/squash commits through
+case "$subject" in
+  Merge\ *|Revert\ *|fixup!\ *|squash!\ *) exit 0 ;;
+esac
+
+if printf '%s\n' "$subject" | grep -Eq '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: .+'; then
+  exit 0
+fi
+
+echo "commit message must look like 'type(scope): description', for example:" >&2
+echo "  feat(parser): accept trailing commas" >&2
+echo "got: $subject" >&2
+exit 1

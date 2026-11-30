@@ -1,0 +1,23 @@
+#!/bin/sh
+# Only allow release tags that look like semantic versions: v1.2.3, v1.2.3-rc.1
+#
+# A folder named after a subcommand that git has no native hook for (`tag/`) runs before git
+# starts. The args are the ones the user gave after `git tag`.
+# Listing, verifying and deleting tags are allowed. Exit non-zero to block.
+
+name=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -l|--list|-d|--delete|-v|--verify) exit 0 ;;
+    -m|-F|-u|--message|--file|--local-user) shift 2 ;;
+    -*) shift ;;
+    *) name=$1; break ;;
+  esac
+done
+[ -n "$name" ] || exit 0   # `git tag` with no name just lists
+
+if printf '%s\n' "$name" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+  exit 0
+fi
+echo "tag '$name' is not a semantic version (expected e.g. v1.2.3)" >&2
+exit 1

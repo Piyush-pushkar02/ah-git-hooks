@@ -1,0 +1,27 @@
+#!/bin/sh
+# Run the project's tests before anything is pushed.
+#
+# Runs at git's pre-push point. $1 = remote name, $2 = remote URL, and stdin carries one line per
+# ref being pushed:   <local_ref> <local_sha> <remote_ref> <remote_sha>
+# Override the command with PUSH_TEST_COMMAND. Exit non-zero to block the push.
+
+zero=0000000000000000000000000000000000000000
+pushing=no
+while read -r local_ref local_sha remote_ref remote_sha; do
+  # a deletion pushes nothing worth testing
+  [ "$local_sha" = "$zero" ] || pushing=yes
+done
+[ "$pushing" = yes ] || exit 0
+
+# hooks run from the repository root
+if [ -n "$PUSH_TEST_COMMAND" ]; then cmd=$PUSH_TEST_COMMAND
+elif [ -f Cargo.toml ]; then cmd="cargo test --quiet"
+elif [ -f package.json ]; then cmd="npm test --silent"
+elif [ -f Makefile ] && grep -q '^test:' Makefile; then cmd="make test"
+else
+  echo "push/10-run-tests: no test command found, skipping" >&2
+  exit 0
+fi
+
+echo "running: $cmd" >&2
+sh -c "$cmd" || { echo "tests failed; push blocked" >&2; exit 1; }

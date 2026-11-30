@@ -1,0 +1,30 @@
+[package]
+name = "ah-git-hooks"
+version = "0.1.0"
+edition = "2021"
+description = "Transparent git wrapper that enforces repo-declared hooks and cannot be skipped with --no-verify"
+readme = "README.md"
+keywords = ["git", "hooks", "wrapper", "cli", "pre-commit"]
+categories = ["command-line-utilities", "development-tools"]
+rust-version = "1.85"
+# TODO: repository = "…"
+exclude = [".github/", ".editorconfig"]
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "ah-git"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+shell-words = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
