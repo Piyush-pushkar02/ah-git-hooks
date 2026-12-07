@@ -3,11 +3,11 @@ name = "ah-git-hooks"
 version = "0.1.0"
 edition = "2021"
 description = "Transparent git wrapper that enforces repo-declared hooks and cannot be skipped with --no-verify"
+repository = "https://github.com/Piyush-pushkar02/ah-git-hooks"
 readme = "README.md"
 keywords = ["git", "hooks", "wrapper", "cli", "pre-commit"]
 categories = ["command-line-utilities", "development-tools"]
 rust-version = "1.85"
-# TODO: repository = "…"
 exclude = [".github/", ".editorconfig"]
 license = "MIT OR Apache-2.0"
 
